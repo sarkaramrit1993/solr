@@ -157,7 +157,7 @@ public class SearchRequestListenerManager implements Closeable {
     return listeners.remove(listener);
   }
 
-  boolean hasListeners() {
+  public boolean hasListeners() {
     return !listeners.isEmpty();
   }
 

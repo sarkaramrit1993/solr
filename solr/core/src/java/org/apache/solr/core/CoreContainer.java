@@ -291,6 +291,8 @@ public class CoreContainer {
 
   protected MetricsHandler metricsHandler;
 
+  private QueryInsightsLoader.Plugin queryInsights;
+
   private volatile Map<String, SolrCache<?, ?>> caches;
 
   private final ObjectCache objectCache = new ObjectCache();
@@ -917,6 +919,7 @@ public class CoreContainer {
     containerHandlers.put(METRICS_PATH, metricsHandler);
     metricsHandler.initializeMetrics(
         solrMetricsContext, Attributes.builder().put(HANDLER_ATTR, METRICS_PATH).build());
+    queryInsights = QueryInsightsLoader.load(this, loader);
 
     containerHandlers.put(AUTHZ_PATH, securityConfHandler);
     securityConfHandler.initializeMetrics(
@@ -1310,6 +1313,7 @@ public class CoreContainer {
       if (containerPluginsRegistry != null) {
         IOUtils.closeQuietly(containerPluginsRegistry);
       }
+      IOUtils.closeQuietly(queryInsights);
 
     } finally {
       try {
