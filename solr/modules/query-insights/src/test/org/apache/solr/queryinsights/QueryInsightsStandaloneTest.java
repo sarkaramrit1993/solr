@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import org.apache.solr.SolrTestCase;
 import org.apache.solr.client.api.model.TopQueriesResponse;
 import org.apache.solr.client.api.model.TopQueryRecord;
+import org.apache.solr.client.solrj.RemoteSolrException;
 import org.apache.solr.client.solrj.SolrRequest;
 import org.apache.solr.client.solrj.request.GenericSolrRequest;
 import org.apache.solr.client.solrj.request.QueryInsightsApi;
@@ -113,6 +114,16 @@ public class QueryInsightsStandaloneTest extends SolrTestCase {
   @Test
   public void testCpuEmptyWithoutCpuTiming() throws Exception {
     assertTrue(topQueries("cpu").topQueries.isEmpty());
+  }
+
+  @Test
+  public void testNodesRequiresSolrCloud() {
+    QueryInsightsApi.GetTopQueries req = new QueryInsightsApi.GetTopQueries();
+    req.setNodes("all");
+    RemoteSolrException e =
+        expectThrows(RemoteSolrException.class, () -> req.process(solrTestRule.getAdminClient()));
+    assertEquals(400, e.code());
+    assertTrue(e.getMessage(), e.getMessage().contains("nodes requires SolrCloud"));
   }
 
   @Test

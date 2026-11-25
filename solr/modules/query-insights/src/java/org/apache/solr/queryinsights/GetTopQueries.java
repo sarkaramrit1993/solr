@@ -19,10 +19,17 @@ package org.apache.solr.queryinsights;
 import static org.apache.solr.security.PermissionNameProvider.Name.CONFIG_READ_PERM;
 
 import jakarta.inject.Inject;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import org.apache.solr.api.JerseyResource;
 import org.apache.solr.client.api.endpoint.QueryInsightsApi;
 import org.apache.solr.client.api.model.TopQueriesResponse;
+import org.apache.solr.client.api.model.TopQueryRecord;
 import org.apache.solr.common.SolrException;
+import org.apache.solr.core.CoreContainer;
 import org.apache.solr.jersey.PermissionName;
 
 /**
@@ -32,15 +39,17 @@ import org.apache.solr.jersey.PermissionName;
  */
 public class GetTopQueries extends JerseyResource implements QueryInsightsApi {
   private final QueryInsightsHandler.Recorders recorders;
+  private final CoreContainer coreContainer;
 
   @Inject
-  public GetTopQueries(QueryInsightsHandler.Recorders recorders) {
+  public GetTopQueries(QueryInsightsHandler.Recorders recorders, CoreContainer coreContainer) {
     this.recorders = recorders;
+    this.coreContainer = coreContainer;
   }
 
   @Override
   @PermissionName(CONFIG_READ_PERM)
-  public TopQueriesResponse getTopQueries(String type) {
+  public TopQueriesResponse getTopQueries(String type, String nodes) {
     String requested = type == null ? QueryInsightsSettings.LATENCY : type;
     TopQueriesRecorder recorder = recorders.byType().get(requested);
     if (recorder == null) {
@@ -51,9 +60,54 @@ public class GetTopQueries extends JerseyResource implements QueryInsightsApi {
               + "'; enabled types: "
               + recorders.byType().keySet());
     }
+    boolean clusterView = nodes != null && !nodes.isEmpty();
+    if (clusterView && !coreContainer.isZooKeeperAware()) {
+      throw new SolrException(SolrException.ErrorCode.BAD_REQUEST, "nodes requires SolrCloud");
+    }
     TopQueriesResponse response = instantiateJerseyResponse(TopQueriesResponse.class);
     response.type = requested;
-    response.topQueries = recorder.topQueries(TopQueriesRecorder.nowMs());
+    List<TopQueryRecord> records = new ArrayList<>();
+    if (clusterView) {
+      ClusterTopQueries remote = ClusterTopQueries.collect(coreContainer, requested, nodes);
+      records.addAll(remote.records());
+      response.failedNodes = remote.failedNodes();
+      if (remote.selfTargeted()) {
+        records.addAll(recorder.topQueries(TopQueriesRecorder.nowMs()));
+      }
+    } else {
+      records.addAll(recorder.topQueries(TopQueriesRecorder.nowMs()));
+    }
+    response.topQueries = merge(records, requested, recorder.size(), recorder.windowMs());
     return response;
+  }
+
+  static List<TopQueryRecord> merge(
+      List<TopQueryRecord> records, String type, int size, long windowMs) {
+    Comparator<TopQueryRecord> ranking =
+        Comparator.comparingLong((TopQueryRecord r) -> value(r, type))
+            .reversed()
+            .thenComparingLong(r -> r.timestamp)
+            .thenComparing(r -> r.node, Comparator.nullsFirst(Comparator.naturalOrder()));
+    Map<Long, List<TopQueryRecord>> windows = new LinkedHashMap<>();
+    for (TopQueryRecord r : records) {
+      windows
+          .computeIfAbsent(
+              TopQueriesRecorder.windowStart(r.timestamp, windowMs), w -> new ArrayList<>())
+          .add(r);
+    }
+    List<TopQueryRecord> merged = new ArrayList<>();
+    for (List<TopQueryRecord> window : windows.values()) {
+      window.sort(ranking);
+      merged.addAll(window.subList(0, Math.min(size, window.size())));
+    }
+    merged.sort(ranking);
+    return merged;
+  }
+
+  private static long value(TopQueryRecord r, String type) {
+    if (QueryInsightsSettings.CPU.equals(type)) {
+      return r.cpuTimeMs == null ? 0 : r.cpuTimeMs;
+    }
+    return r.latencyMs;
   }
 }

@@ -62,6 +62,10 @@ public final class TopQueriesRecorder {
     this.clock = clock;
   }
 
+  int size() {
+    return topNSize;
+  }
+
   long windowMs() {
     return windowMs;
   }

@@ -24,7 +24,7 @@ import java.util.List;
  *
  * @lucene.experimental
  */
-public class TopQueriesResponse extends SolrJerseyResponse {
+public class TopQueriesResponse extends NodeProxyingJerseyResponse {
   @JsonProperty public String type;
 
   @JsonProperty public List<TopQueryRecord> topQueries;
