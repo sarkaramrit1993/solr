@@ -149,6 +149,18 @@ public class SearchHandler extends RequestHandlerBase
   }
 
   @Override
+  public void handleRequest(SolrQueryRequest req, SolrQueryResponse rsp) {
+    super.handleRequest(req, rsp);
+    SearchRequestListenerManager.maybeMark(
+        req, r -> notifiesSearchRequestListeners() && isDispatchedHandler(r));
+  }
+
+  /** Whether requests to this handler are reported to {@link SearchRequestListener}s. */
+  protected boolean notifiesSearchRequestListeners() {
+    return true;
+  }
+
+  @Override
   public PermissionNameProvider.Name getPermissionName(AuthorizationContext ctx) {
     return PermissionNameProvider.Name.READ_PERM;
   }
