@@ -155,6 +155,11 @@ module:opentelemetry:
       - any-glob-to-any-file:
           - solr/modules/opentelemetry/**
 
+module:query-insights:
+  - changed-files:
+      - any-glob-to-any-file:
+          - solr/modules/query-insights/**
+
 module:s3-repository:
   - changed-files:
       - any-glob-to-any-file:
