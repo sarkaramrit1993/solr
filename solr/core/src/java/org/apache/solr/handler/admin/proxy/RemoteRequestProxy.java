@@ -56,6 +56,7 @@ public abstract class RemoteRequestProxy {
 
   // Per-request state: each request builds a fresh proxy instance, so this is never shared.
   private final Set<String> failedNodes = new TreeSet<>();
+  private boolean allNodesRequested;
 
   public RemoteRequestProxy(CoreContainer container) {
     this.coreContainer = container;
@@ -128,7 +129,19 @@ public abstract class RemoteRequestProxy {
   private Map<String, Future<NamedList<Object>>> doProxyToNodes(
       Collection<String> nodesToProxyTo, SolrRequest<?> solrRequest) {
     Map<String, Future<NamedList<Object>>> responses = new LinkedHashMap<>();
+    Set<String> liveNodes =
+        coreContainer.getZkController().zkStateReader.getClusterState().getLiveNodes();
     for (String node : nodesToProxyTo) {
+      if (!liveNodes.contains(node)) {
+        if (!allNodesRequested) {
+          throw new SolrException(
+              SolrException.ErrorCode.BAD_REQUEST,
+              "Requested node " + node + " is not part of cluster");
+        }
+        log.debug("Node {} left the cluster before dispatch, skipping", node);
+        failedNodes.add(node);
+        continue;
+      }
       responses.put(node, callRemoteNode(node, solrRequest));
     }
     return responses;
@@ -139,13 +152,6 @@ public abstract class RemoteRequestProxy {
       String nodeName, SolrRequest<?> solrRequest) {
 
     final var zkController = coreContainer.getZkController();
-    // Validate that the node exists in the cluster
-    if (!zkController.zkStateReader.getClusterState().getLiveNodes().contains(nodeName)) {
-      throw new SolrException(
-          SolrException.ErrorCode.BAD_REQUEST,
-          "Requested node " + nodeName + " is not part of cluster");
-    }
-
     log.debug("Proxying {} request to node {}", solrRequest, nodeName);
     URI baseUri = URI.create(zkController.zkStateReader.getBaseUrlForNodeName(nodeName));
 
@@ -164,9 +170,9 @@ public abstract class RemoteRequestProxy {
    *
    * <p>For an explicit (non-"all") list, every named node is checked against the live-node set
    * before returning, so a caller that validates up front (e.g. via {@link #getDestinationNodes()}
-   * before dispatching) fails atomically instead of partway through a broadcast: {@link
-   * #callRemoteNode} re-checks liveness per node regardless, but only once dispatch is already
-   * underway.
+   * before dispatching) fails atomically instead of partway through a broadcast. {@code
+   * doProxyToNodes} re-checks liveness at dispatch: an explicit node that has left fails the
+   * request, while for "all" it is reported in failed nodes.
    *
    * @param nodeNames the value of the "nodes" parameter ("all" or comma-separated node names)
    * @return set of resolved node names
@@ -178,6 +184,7 @@ public abstract class RemoteRequestProxy {
 
     if (nodeNames.equals("all")) {
       log.debug("All live nodes requested");
+      allNodesRequested = true;
       return liveNodes;
     }
 

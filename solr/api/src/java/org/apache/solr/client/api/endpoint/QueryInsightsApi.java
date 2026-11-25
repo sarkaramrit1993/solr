@@ -25,7 +25,8 @@ import jakarta.ws.rs.QueryParam;
 import org.apache.solr.client.api.model.TopQueriesResponse;
 
 /**
- * V2 API for the slowest and most CPU-heavy searches recorded on the receiving node.
+ * V2 API for the slowest and most CPU-heavy searches recorded on the receiving node, or merged
+ * across nodes.
  *
  * @lucene.experimental
  */
@@ -43,5 +44,12 @@ public interface QueryInsightsApi {
                       description = "The measurement to rank by; defaults to 'latency'.",
                       allowableValues = {"latency", "cpu"}))
           @QueryParam("type")
-          String type);
+          String type,
+      @Parameter(
+              description =
+                  "SolrCloud only. A comma-separated list of node names, or 'all', to merge the"
+                      + " results of those nodes. Nodes that do not respond are listed in"
+                      + " 'failedNodes'.")
+          @QueryParam("nodes")
+          String nodes);
 }
