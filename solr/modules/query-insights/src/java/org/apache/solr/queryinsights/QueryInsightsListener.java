@@ -19,6 +19,7 @@ package org.apache.solr.queryinsights;
 import java.lang.invoke.MethodHandles;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongSupplier;
 import org.apache.solr.client.api.model.TopQueryRecord;
@@ -41,24 +42,19 @@ final class QueryInsightsListener implements SearchRequestListener {
         SearchRequestInfo info, SolrQueryRequest req, ResponseBuilder rb, long nowMs);
   }
 
-  private final QueryInsightsSettings settings;
+  private record Captured(QueryInsightsState state, TopQueryRecord record) {}
+
+  private final AtomicReference<QueryInsightsState> state;
   private final RecordFactory recordFactory;
   private final LongSupplier clock;
-  private final TopQueriesRecorder latency;
-  private final TopQueriesRecorder cpu;
   private final LongAdder failures = new LongAdder();
   private final AtomicLong lastWarnMs;
 
   QueryInsightsListener(
-      QueryInsightsSettings settings,
-      RecordFactory recordFactory,
-      Map<String, TopQueriesRecorder> recorders,
-      LongSupplier clock) {
-    this.settings = settings;
+      AtomicReference<QueryInsightsState> state, RecordFactory recordFactory, LongSupplier clock) {
+    this.state = state;
     this.recordFactory = recordFactory;
     this.clock = clock;
-    this.latency = recorders.get(QueryInsightsSettings.LATENCY);
-    this.cpu = recorders.get(QueryInsightsSettings.CPU);
     this.lastWarnMs = new AtomicLong(clock.getAsLong() - FAILURE_WARN_INTERVAL_MS);
   }
 
@@ -66,6 +62,10 @@ final class QueryInsightsListener implements SearchRequestListener {
   public Object capture(
       SearchRequestInfo info, SolrQueryRequest req, SolrQueryResponse rsp, ResponseBuilder rb) {
     try {
+      QueryInsightsState current = state.get();
+      QueryInsightsSettings settings = current.settings();
+      TopQueriesRecorder latency = current.recorders().get(QueryInsightsSettings.LATENCY);
+      TopQueriesRecorder cpu = current.recorders().get(QueryInsightsSettings.CPU);
       if (!settings.excludedCollections().isEmpty()
           && settings.excludedCollections().contains(RecordBuilder.collection(info))) {
         return null;
@@ -77,7 +77,7 @@ final class QueryInsightsListener implements SearchRequestListener {
       if (!latencyQualifies && !cpuQualifies) {
         return null;
       }
-      return recordFactory.create(info, req, rb, now);
+      return new Captured(current, recordFactory.create(info, req, rb, now));
     } catch (Throwable t) {
       failures.increment();
       long last = lastWarnMs.get();
@@ -96,9 +96,16 @@ final class QueryInsightsListener implements SearchRequestListener {
 
   @Override
   public void onRequestEnd(SearchRequestInfo info, Object captured) {
-    if (!(captured instanceof TopQueryRecord record)) {
+    if (!(captured instanceof Captured(QueryInsightsState capturedState, TopQueryRecord record))) {
       return;
     }
+    QueryInsightsState current = state.get();
+    if (!current.equals(capturedState)) {
+      return;
+    }
+    Map<String, TopQueriesRecorder> recorders = current.recorders();
+    TopQueriesRecorder latency = recorders.get(QueryInsightsSettings.LATENCY);
+    TopQueriesRecorder cpu = recorders.get(QueryInsightsSettings.CPU);
     if (latency != null) {
       latency.record(record.latencyMs, windowStart(latency, record), record);
     }

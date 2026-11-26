@@ -19,6 +19,7 @@ package org.apache.solr.queryinsights;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.solr.api.JerseyResource;
 import org.apache.solr.common.SolrException;
 import org.apache.solr.handler.RequestHandlerBase;
@@ -37,17 +38,21 @@ public class QueryInsightsHandler extends RequestHandlerBase
   static final String PATH = "/admin/query-insights";
 
   /**
-   * The enabled recorders, keyed by measurement type.
+   * The enabled recorders, keyed by measurement type, as of the current state.
    *
    * @lucene.experimental
    */
-  public record Recorders(Map<String, TopQueriesRecorder> byType)
-      implements APIConfigProvider.APIConfig {}
+  public record Recorders(AtomicReference<QueryInsightsState> state)
+      implements APIConfigProvider.APIConfig {
+    Map<String, TopQueriesRecorder> byType() {
+      return state.get().recorders();
+    }
+  }
 
   private final Recorders recorders;
 
-  QueryInsightsHandler(Map<String, TopQueriesRecorder> recorders) {
-    this.recorders = new Recorders(recorders);
+  QueryInsightsHandler(AtomicReference<QueryInsightsState> state) {
+    this.recorders = new Recorders(state);
   }
 
   @Override

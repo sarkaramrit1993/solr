@@ -51,5 +51,11 @@ public interface QueryInsightsApi {
                       + " results of those nodes. Nodes that do not respond are listed in"
                       + " 'failedNodes'.")
           @QueryParam("nodes")
-          String nodes);
+          String nodes,
+      @Parameter(description = "Only searches on this collection, matched exactly.")
+          @QueryParam("collection")
+          String collection,
+      @Parameter(description = "Only searches with this trace id, matched exactly.")
+          @QueryParam("traceId")
+          String traceId);
 }

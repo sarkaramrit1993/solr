@@ -17,9 +17,14 @@
 package org.apache.solr.queryinsights;
 
 import java.lang.invoke.MethodHandles;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import org.apache.solr.common.cloud.ClusterPropertiesListener;
 import org.apache.solr.common.util.EnvUtils;
 import org.apache.solr.core.CoreContainer;
 import org.apache.solr.core.QueryInsightsLoader;
@@ -34,10 +39,13 @@ import org.slf4j.LoggerFactory;
  *
  * @lucene.experimental
  */
-public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin {
+public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterPropertiesListener {
   private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
+  private static final String CLUSTER_PROP_PREFIX = "ext.queryInsights.";
 
   private CoreContainer cc;
+  private final AtomicReference<QueryInsightsState> state = new AtomicReference<>();
+  private Map<String, String> lastClusterProps = Map.of();
   private List<SearchRequestListener> listeners = List.of();
   private Map<String, RequestHandlerBase> containerHandlers = Map.of();
 
@@ -45,16 +53,8 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin {
   public void init(CoreContainer cc) {
     this.cc = cc;
     QueryInsightsSettings settings = QueryInsightsSettings.fromSystemProperties();
-    Map<String, TopQueriesRecorder> recorders = new LinkedHashMap<>();
-    settings
-        .metrics()
-        .forEach(
-            (type, metric) -> {
-              if (metric.enabled()) {
-                recorders.put(type, new TopQueriesRecorder(metric.size(), metric.windowMs()));
-              }
-            });
-    if (recorders.containsKey(QueryInsightsSettings.CPU)
+    state.set(new QueryInsightsState(settings, newRecorders(settings, Map.of())));
+    if (state.get().recorders().containsKey(QueryInsightsSettings.CPU)
         && !EnvUtils.getPropertyAsBool(ThreadCpuTimer.ENABLE_CPU_TIME, false)) {
       log.info(
           "Query Insights CPU ranking stays empty unless {}=true", ThreadCpuTimer.ENABLE_CPU_TIME);
@@ -63,11 +63,87 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin {
     listeners =
         List.of(
             new QueryInsightsListener(
-                settings,
-                new RecordBuilder(settings, nodeName)::build,
-                recorders,
+                state,
+                (info, req, rb, now) ->
+                    new RecordBuilder(state.get().settings(), nodeName).build(info, req, rb, now),
                 TopQueriesRecorder::nowMs));
-    containerHandlers = Map.of(QueryInsightsHandler.PATH, new QueryInsightsHandler(recorders));
+    containerHandlers = Map.of(QueryInsightsHandler.PATH, new QueryInsightsHandler(state));
+    if (cc.isZooKeeperAware()) {
+      cc.getZkController().getZkStateReader().registerClusterPropertiesListener(this);
+    }
+  }
+
+  private static Map<String, TopQueriesRecorder> newRecorders(
+      QueryInsightsSettings settings, Map<String, TopQueriesRecorder> existing) {
+    Map<String, TopQueriesRecorder> recorders = new LinkedHashMap<>();
+    settings
+        .metrics()
+        .forEach(
+            (type, metric) -> {
+              if (!metric.enabled()) {
+                return;
+              }
+              TopQueriesRecorder kept = existing.get(type);
+              boolean unchanged =
+                  kept != null
+                      && kept.size() == metric.size()
+                      && kept.windowMs() == metric.windowMs();
+              recorders.put(
+                  type,
+                  unchanged ? kept : new TopQueriesRecorder(metric.size(), metric.windowMs()));
+            });
+    return recorders;
+  }
+
+  @Override
+  public synchronized boolean onChange(Map<String, Object> properties) {
+    Map<String, String> clusterProps = new TreeMap<>();
+    properties.forEach(
+        (key, value) -> {
+          if (key.startsWith(CLUSTER_PROP_PREFIX)) {
+            clusterProps.put(
+                key.substring(CLUSTER_PROP_PREFIX.length()),
+                value instanceof Collection<?> items
+                    ? items.stream().map(String::valueOf).collect(Collectors.joining(","))
+                    : String.valueOf(value));
+          }
+        });
+    if (clusterProps.equals(lastClusterProps)) {
+      return false;
+    }
+    Map<String, String> previous = lastClusterProps;
+    lastClusterProps = clusterProps;
+    try {
+      QueryInsightsSettings settings = QueryInsightsSettings.resolve(clusterProps);
+      QueryInsightsState current = state.get();
+      // Redaction and exclusion apply when a query is captured, so entries retained under the old
+      // rules are dropped rather than served with their old redaction.
+      Map<String, TopQueriesRecorder> kept =
+          redactionChanged(current.settings(), settings) ? Map.of() : current.recorders();
+      state.set(new QueryInsightsState(settings, newRecorders(settings, kept)));
+      warnUnknownKeys(previous, clusterProps);
+    } catch (IllegalArgumentException e) {
+      log.warn("Query Insights ignores the invalid cluster properties", e);
+    }
+    return false;
+  }
+
+  private static void warnUnknownKeys(Map<String, String> previous, Map<String, String> current) {
+    List<String> unknown =
+        current.entrySet().stream()
+            .filter(e -> !QueryInsightsSettings.isKnownKey(e.getKey()))
+            .filter(e -> !e.getValue().equals(previous.get(e.getKey())))
+            .map(e -> CLUSTER_PROP_PREFIX + e.getKey())
+            .toList();
+    if (!unknown.isEmpty()) {
+      log.warn("Query Insights ignores unknown cluster properties {}", unknown);
+    }
+  }
+
+  private static boolean redactionChanged(QueryInsightsSettings from, QueryInsightsSettings to) {
+    return from.maxParamsLength() != to.maxParamsLength()
+        || !from.hiddenParams().equals(to.hiddenParams())
+        || !from.excludedCollections().equals(to.excludedCollections());
   }
 
   @Override
@@ -83,6 +159,9 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin {
   @Override
   public void close() {
     if (cc != null) {
+      if (cc.isZooKeeperAware()) {
+        cc.getZkController().getZkStateReader().removeClusterPropertiesListener(this);
+      }
       listeners.forEach(cc.getSearchRequestListenerManager()::remove);
     }
   }

@@ -18,6 +18,7 @@ package org.apache.solr.queryinsights;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.solr.SolrTestCase;
 import org.apache.solr.client.api.model.TopQueryRecord;
 import org.apache.solr.common.SolrException;
@@ -28,21 +29,25 @@ public class GetTopQueriesTest extends SolrTestCase {
   private static GetTopQueries latencyOnly() {
     return new GetTopQueries(
         new QueryInsightsHandler.Recorders(
-            Map.of(QueryInsightsSettings.LATENCY, new TopQueriesRecorder(1, 60000))),
+            new AtomicReference<>(
+                new QueryInsightsState(
+                    QueryInsightsSettings.fromSystemProperties(),
+                    Map.of(QueryInsightsSettings.LATENCY, new TopQueriesRecorder(1, 60000))))),
         null);
   }
 
   @Test
   public void testDisabledType() {
     SolrException e =
-        expectThrows(SolrException.class, () -> latencyOnly().getTopQueries("cpu", null));
+        expectThrows(
+            SolrException.class, () -> latencyOnly().getTopQueries("cpu", null, null, null));
     assertEquals(400, e.code());
     assertTrue(e.getMessage(), e.getMessage().contains(QueryInsightsSettings.LATENCY));
   }
 
   @Test
   public void testEmptyIsOk() {
-    assertTrue(latencyOnly().getTopQueries(null, null).topQueries.isEmpty());
+    assertTrue(latencyOnly().getTopQueries(null, null, null, null).topQueries.isEmpty());
   }
 
   private static TopQueryRecord record(long timestamp, String node, long latencyMs) {

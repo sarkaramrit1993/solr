@@ -16,6 +16,7 @@
  */
 package org.apache.solr.queryinsights;
 
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,8 +25,8 @@ import java.util.concurrent.TimeUnit;
 import org.apache.solr.common.util.EnvUtils;
 
 /**
- * Query Insights settings, read once at startup from {@code solr.queryinsights.*} system
- * properties.
+ * Query Insights settings, read from {@code solr.queryinsights.*} system properties and, at
+ * runtime, from {@code ext.queryInsights.*} cluster properties.
  */
 record QueryInsightsSettings(
     Map<String, MetricSettings> metrics,
@@ -36,48 +37,114 @@ record QueryInsightsSettings(
   static final String LATENCY = "latency";
   static final String CPU = "cpu";
   private static final String PREFIX = "solr.queryinsights.";
+  private static final String CLUSTER_PREFIX = "ext.queryInsights.";
+  private static final Set<String> RUNTIME_KEYS =
+      Set.of(
+          "enabled",
+          "latency.enabled",
+          "latency.size",
+          "latency.window",
+          "cpu.enabled",
+          "cpu.size",
+          "cpu.window",
+          "params.max.length",
+          "params.hidden",
+          "collections.excluded",
+          "snapshot.enabled",
+          "export.log.enabled");
   private static final Set<Integer> WINDOW_MINUTES = Set.of(1, 5, 10, 30);
 
   record MetricSettings(boolean enabled, int size, long windowMs) {}
 
+  static boolean isKnownKey(String name) {
+    return RUNTIME_KEYS.contains(name);
+  }
+
   static QueryInsightsSettings fromSystemProperties() {
+    return resolve(Map.of());
+  }
+
+  /**
+   * Settings where a key of {@code overrides}, such as {@code latency.size}, wins over the matching
+   * {@code solr.queryinsights.*} system property.
+   */
+  static QueryInsightsSettings resolve(Map<String, String> overrides) {
     Map<String, MetricSettings> metrics = new LinkedHashMap<>();
     for (String type : List.of(LATENCY, CPU)) {
-      metrics.put(type, metric(type));
+      metrics.put(type, metric(type, overrides));
     }
     return new QueryInsightsSettings(
         metrics,
-        intInRange("params.max.length", 8192, 0, 1024 * 1024),
-        Set.copyOf(EnvUtils.getPropertyAsList(PREFIX + "params.hidden", List.of())),
-        Set.copyOf(EnvUtils.getPropertyAsList(PREFIX + "collections.excluded", List.of())));
+        intInRange("params.max.length", 8192, 0, 1024 * 1024, overrides),
+        Set.copyOf(list("params.hidden", overrides)),
+        Set.copyOf(list("collections.excluded", overrides)));
   }
 
-  private static MetricSettings metric(String type) {
-    String windowKey = PREFIX + type + ".window";
+  private static MetricSettings metric(String type, Map<String, String> overrides) {
+    String windowKey = sourceKey(type + ".window", overrides);
     long windowMs;
     try {
-      windowMs = parseWindowSize(EnvUtils.getProperty(windowKey, "5m"));
+      windowMs = parseWindowSize(value(type + ".window", "5m", overrides));
     } catch (IllegalArgumentException e) {
       throw new IllegalArgumentException(windowKey + ": " + e.getMessage(), e);
     }
     return new MetricSettings(
-        EnvUtils.getPropertyAsBool(PREFIX + type + ".enabled", true),
-        intInRange(type + ".size", 10, 1, 100),
+        bool(type + ".enabled", true, overrides),
+        intInRange(type + ".size", 10, 1, 100, overrides),
         windowMs);
   }
 
-  private static int intInRange(String name, int defaultValue, int min, int max) {
-    String key = PREFIX + name;
-    String value = EnvUtils.getProperty(key, Integer.toString(defaultValue));
-    try {
-      int parsed = Integer.parseInt(value.trim());
-      if (parsed >= min && parsed <= max) {
-        return parsed;
-      }
-    } catch (NumberFormatException e) {
+  private static String sourceKey(String name, Map<String, String> overrides) {
+    return (overrides.containsKey(name) ? CLUSTER_PREFIX : PREFIX) + name;
+  }
+
+  private static String value(String name, String defaultValue, Map<String, String> overrides) {
+    String override = overrides.get(name);
+    return override != null ? override : EnvUtils.getProperty(PREFIX + name, defaultValue);
+  }
+
+  private static boolean bool(String name, boolean defaultValue, Map<String, String> overrides) {
+    String override = overrides.get(name);
+    if (override == null) {
+      return EnvUtils.getPropertyAsBool(PREFIX + name, defaultValue);
+    }
+    String trimmed = override.trim();
+    if (trimmed.equalsIgnoreCase("true") || trimmed.equalsIgnoreCase("false")) {
+      return Boolean.parseBoolean(trimmed);
+    }
+    throw new IllegalArgumentException(
+        CLUSTER_PREFIX + name + " must be true or false, got '" + override + "'");
+  }
+
+  private static List<String> list(String name, Map<String, String> overrides) {
+    String override = overrides.get(name);
+    if (override == null) {
+      return EnvUtils.getPropertyAsList(PREFIX + name, List.of());
+    }
+    return Arrays.stream(override.split(","))
+        .map(String::trim)
+        .filter(item -> !item.isEmpty())
+        .toList();
+  }
+
+  private static int intInRange(
+      String name, int defaultValue, int min, int max, Map<String, String> overrides) {
+    String key = sourceKey(name, overrides);
+    String value = value(name, Integer.toString(defaultValue), overrides);
+    Integer parsed = parseInt(value);
+    if (parsed != null && parsed >= min && parsed <= max) {
+      return parsed;
     }
     throw new IllegalArgumentException(
         key + " must be an integer from " + min + " to " + max + ", got '" + value + "'");
+  }
+
+  private static Integer parseInt(String value) {
+    try {
+      return Integer.valueOf(value.trim());
+    } catch (NumberFormatException e) {
+      return null;
+    }
   }
 
   /** Parses 1m, 5m, 10m, 30m, or whole hours 1h-24h. */
