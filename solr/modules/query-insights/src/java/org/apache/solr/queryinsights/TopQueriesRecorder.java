@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.PriorityQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.function.ToLongFunction;
 import org.apache.solr.client.api.model.TopQueryRecord;
 import org.apache.solr.common.util.TimeSource;
 
@@ -34,6 +35,13 @@ import org.apache.solr.common.util.TimeSource;
 public final class TopQueriesRecorder {
   private static final long HOUR = TimeUnit.HOURS.toMillis(1);
   private static final long DAY = TimeUnit.DAYS.toMillis(1);
+
+  /** One recorder's content, as written to and read from the restart snapshot. */
+  record Snapshot(
+      long windowMs,
+      long currentStart,
+      List<TopQueryRecord> current,
+      List<TopQueryRecord> previous) {}
 
   private record Entry(long value, long seq, TopQueryRecord record) {}
 
@@ -99,13 +107,7 @@ public final class TopQueriesRecorder {
       if (current.size() >= topNSize && value <= current.peek().value()) {
         return;
       }
-      current.add(new Entry(value, seq++, record));
-      if (current.size() > topNSize) {
-        current.poll();
-      }
-      if (current.size() == topNSize) {
-        threshold = current.peek().value();
-      }
+      add(new Entry(value, seq++, record));
     }
   }
 
@@ -133,8 +135,70 @@ public final class TopQueriesRecorder {
     // written before windowEnd so unlocked readers never see the old threshold or window start
     threshold = Long.MIN_VALUE;
     windowStart = start;
+    windowEnd = endOf(start);
+  }
+
+  private long endOf(long start) {
     long period = windowMs < HOUR ? HOUR : DAY;
-    windowEnd = Math.min(start + windowMs, start - Math.floorMod(start, period) + period);
+    return Math.min(start + windowMs, start - Math.floorMod(start, period) + period);
+  }
+
+  /** The records of both windows, or {@code null} while nothing has been recorded. */
+  synchronized Snapshot snapshot() {
+    if (windowStart == Long.MIN_VALUE) {
+      return null;
+    }
+    return new Snapshot(
+        windowMs,
+        windowStart,
+        current.stream().sorted(LARGEST_FIRST).map(Entry::record).toList(),
+        previous.stream().map(Entry::record).toList());
+  }
+
+  /**
+   * Loads a snapshot into a recorder that has recorded nothing yet. The snapshot's current window
+   * must be the current one (both windows are kept) or the one just before it (it becomes the
+   * previous window).
+   *
+   * @return false when the snapshot is too old or was taken with another window size
+   */
+  synchronized boolean restore(
+      Snapshot snapshot, ToLongFunction<TopQueryRecord> value, long nowMs) {
+    if (snapshot.windowMs() != windowMs || windowStart != Long.MIN_VALUE) {
+      return false;
+    }
+    long start = windowStart(nowMs, windowMs);
+    List<Entry> restoredCurrent = entries(snapshot.current(), value);
+    List<Entry> restoredPrevious = entries(snapshot.previous(), value);
+    if (start == snapshot.currentStart()) {
+      previous = restoredPrevious;
+      restoredCurrent.forEach(this::add);
+    } else if (start == endOf(snapshot.currentStart())) {
+      previous = restoredCurrent;
+    } else {
+      return false;
+    }
+    windowStart = start;
+    windowEnd = endOf(start);
+    return true;
+  }
+
+  private List<Entry> entries(List<TopQueryRecord> records, ToLongFunction<TopQueryRecord> value) {
+    return records.stream()
+        .map(record -> new Entry(value.applyAsLong(record), seq++, record))
+        .sorted(LARGEST_FIRST)
+        .limit(topNSize)
+        .toList();
+  }
+
+  private void add(Entry entry) {
+    current.add(entry);
+    if (current.size() > topNSize) {
+      current.poll();
+    }
+    if (current.size() == topNSize) {
+      threshold = current.peek().value();
+    }
   }
 
   static long nowMs() {

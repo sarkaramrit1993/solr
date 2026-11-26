@@ -67,11 +67,14 @@ A cluster property wins over the system property.
 |`solr.queryinsights.params.max.length` |`8192` |Yes |Longest request parameter string kept, 0 to 1048576. Longer strings are cut, and the response then carries `paramsTruncated: true`; the field is absent otherwise. `0` keeps no parameters.
 |`solr.queryinsights.params.hidden` |empty |Yes |Comma-separated parameter names whose values are replaced with `--REDACTED--`.
 |`solr.queryinsights.collections.excluded` |empty |Yes |Comma-separated collection names that are not recorded. Aliases are not resolved.
+|`solr.queryinsights.snapshot.enabled` |`false` |No |Write the rankings to `query-insights-snapshot.json` in the Solr home on a clean shutdown and load them at start. Read from the system property at start only; a cluster property does not apply.
 |===
 
 An invalid cluster property is ignored, the previous value stays in effect, and Solr logs one warning.
 
 A cluster property named `ext.queryInsights.<name>` where `<name>` matches none of the settings above is ignored, and Solr logs one warning that names it.
+
+On POSIX systems, the snapshot file is readable by the owner only. A node loads it at start when it was written in the current or the previous window and the window length is unchanged. Otherwise Solr deletes it and logs one message. A crash writes no snapshot, so a node that dies keeps nothing.
 
 == The API
 

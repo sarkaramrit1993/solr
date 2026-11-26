@@ -44,6 +44,7 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterP
   private static final String CLUSTER_PROP_PREFIX = "ext.queryInsights.";
 
   private CoreContainer cc;
+  private boolean snapshotEnabled;
   private final AtomicReference<QueryInsightsState> state = new AtomicReference<>();
   private Map<String, String> lastClusterProps = Map.of();
   private List<SearchRequestListener> listeners = List.of();
@@ -52,8 +53,27 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterP
   @Override
   public void init(CoreContainer cc) {
     this.cc = cc;
-    QueryInsightsSettings settings = QueryInsightsSettings.fromSystemProperties();
+    QueryInsightsSettings systemSettings = QueryInsightsSettings.fromSystemProperties();
+    QueryInsightsSettings settings = systemSettings;
+    if (cc.isZooKeeperAware()) {
+      Map<String, String> clusterProps =
+          clusterProps(cc.getZkController().getZkStateReader().getClusterProperties());
+      lastClusterProps = clusterProps;
+      try {
+        settings = QueryInsightsSettings.resolve(clusterProps);
+      } catch (IllegalArgumentException e) {
+        log.warn("Query Insights ignores the invalid cluster properties", e);
+      }
+    }
     state.set(new QueryInsightsState(settings, newRecorders(settings, Map.of())));
+    snapshotEnabled = systemSettings.snapshotEnabled();
+    if (snapshotEnabled) {
+      TopQueriesSnapshot.restore(
+          TopQueriesSnapshot.path(cc),
+          state.get().recorders(),
+          state.get().settings(),
+          TopQueriesRecorder::nowMs);
+    }
     if (state.get().recorders().containsKey(QueryInsightsSettings.CPU)
         && !EnvUtils.getPropertyAsBool(ThreadCpuTimer.ENABLE_CPU_TIME, false)) {
       log.info(
@@ -95,8 +115,7 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterP
     return recorders;
   }
 
-  @Override
-  public synchronized boolean onChange(Map<String, Object> properties) {
+  private static Map<String, String> clusterProps(Map<String, Object> properties) {
     Map<String, String> clusterProps = new TreeMap<>();
     properties.forEach(
         (key, value) -> {
@@ -108,6 +127,12 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterP
                     : String.valueOf(value));
           }
         });
+    return clusterProps;
+  }
+
+  @Override
+  public synchronized boolean onChange(Map<String, Object> properties) {
+    Map<String, String> clusterProps = clusterProps(properties);
     if (clusterProps.equals(lastClusterProps)) {
       return false;
     }
@@ -140,6 +165,10 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterP
     }
   }
 
+  Map<String, TopQueriesRecorder> recorders() {
+    return state.get().recorders();
+  }
+
   private static boolean redactionChanged(QueryInsightsSettings from, QueryInsightsSettings to) {
     return from.maxParamsLength() != to.maxParamsLength()
         || !from.hiddenParams().equals(to.hiddenParams())
@@ -163,6 +192,16 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterP
         cc.getZkController().getZkStateReader().removeClusterPropertiesListener(this);
       }
       listeners.forEach(cc.getSearchRequestListenerManager()::remove);
+      QueryInsightsState current = state.get();
+      if (current != null && snapshotEnabled) {
+        try {
+          TopQueriesSnapshot.write(
+              TopQueriesSnapshot.path(cc), current.recorders(), current.settings());
+        } catch (RuntimeException e) {
+          log.warn(
+              "Query Insights could not write its restart snapshot: {}", e.getClass().getName());
+        }
+      }
     }
   }
 }
