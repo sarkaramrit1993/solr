@@ -19,7 +19,9 @@ package org.apache.solr.queryinsights;
 import org.apache.solr.SolrTestCase;
 import org.apache.solr.client.solrj.RemoteSolrException;
 import org.apache.solr.client.solrj.request.QueryInsightsApi;
+import org.apache.solr.metrics.SolrMetricManager;
 import org.apache.solr.util.SolrJettyTestRule;
+import org.apache.solr.util.SolrMetricTestUtils;
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
 import org.junit.Test;
@@ -56,5 +58,20 @@ public class QueryInsightsDisabledTest extends SolrTestCase {
             RemoteSolrException.class,
             () -> new QueryInsightsApi.GetTopQueries().process(solrTestRule.getAdminClient()));
     assertEquals(404, e.code());
+  }
+
+  @Test
+  public void testRegistersNoMetrics() {
+    assertTrue(
+        SolrMetricTestUtils.getPrometheusMetricReader(
+                solrTestRule.getJetty().getCoreContainer(), SolrMetricManager.NODE_REGISTRY)
+            .collect()
+            .stream()
+            .noneMatch(
+                snapshot -> {
+                  String name = snapshot.getMetadata().getPrometheusName();
+                  return name.startsWith("solr_queryinsights")
+                      || name.startsWith("solr_search_listener");
+                }));
   }
 }

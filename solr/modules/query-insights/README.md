@@ -33,4 +33,8 @@ to `query-insights-snapshot.json` in the Solr home on a clean shutdown. A crash 
 The file holds request parameters and user names. Solr discards it at start if it is too old, if the window length
 changed, or if `params.hidden`, `params.max.length` or `collections.excluded` differ from the values it was written with.
 
+Set `SOLR_QUERYINSIGHTS_EXPORT_LOG_ENABLED=true` to write each entry of a closed window as a JSON line to the
+`org.apache.solr.queryinsights.export` logger. The default `log4j2.xml` sends it to `solr_query_insights.log` in the
+Solr logs directory. The lines contain request parameters.
+
 See the Solr Reference Guide page `query-insights.adoc` (Deployment Guide, Monitoring Solr) for settings, the API and its limits.
