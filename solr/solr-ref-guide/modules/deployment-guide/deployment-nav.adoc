@@ -109,6 +109,7 @@
 ** xref:metrics-reporting.adoc[]
 ** xref:monitoring-with-prometheus-and-grafana.adoc[]
 ** xref:distributed-tracing.adoc[]
+** xref:query-insights.adoc[]
 ** xref:performance-statistics-reference.adoc[]
 ** xref:jmx-with-solr.adoc[]
 ** xref:plugins-stats-screen.adoc[]

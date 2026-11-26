@@ -27,3 +27,5 @@ Getting Started
 ---------------
 Add `query-insights` to `SOLR_MODULES` and set `SOLR_QUERYINSIGHTS_ENABLED=true`. CPU ranking
 also needs `SOLR_LOG_CPUTIME=true`.
+
+See the Solr Reference Guide page `query-insights.adoc` (Deployment Guide, Monitoring Solr) for settings, the API and its limits.
