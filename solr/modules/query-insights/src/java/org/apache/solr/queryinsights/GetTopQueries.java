@@ -112,7 +112,7 @@ public class GetTopQueries extends JerseyResource implements QueryInsightsApi {
     return merged;
   }
 
-  private static long value(TopQueryRecord r, String type) {
+  static long value(TopQueryRecord r, String type) {
     if (QueryInsightsSettings.CPU.equals(type)) {
       return r.cpuTimeMs == null ? 0 : r.cpuTimeMs;
     }

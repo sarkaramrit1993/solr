@@ -167,6 +167,19 @@ public class QueryInsightsRuntimeSettingsTest extends SolrCloudTestCase {
   }
 
   @Test
+  public void testUnknownKeyPresentAtStartupWarns() throws Exception {
+    try (LogListener warn = LogListener.warn(QueryInsightsPlugin.class)) {
+      setProp("latency.sizee", "2");
+      assertNotNull(warn.pollMessage(30, TimeUnit.SECONDS));
+      JettySolrRunner extra = startNodeWithQueryInsights();
+      String message = warn.pollMessage(30, TimeUnit.SECONDS);
+      assertNotNull(message);
+      assertTrue(message, message.contains("ext.queryInsights.latency.sizee"));
+      cluster.stopJettySolrRunner(extra);
+    }
+  }
+
+  @Test
   public void testEnabledIsIgnoredAtRuntime() throws Exception {
     setProp("enabled", "false");
     setProp("latency.size", "6");

@@ -28,4 +28,9 @@ Getting Started
 Add `query-insights` to `SOLR_MODULES` and set `SOLR_QUERYINSIGHTS_ENABLED=true`. CPU ranking
 also needs `SOLR_LOG_CPUTIME=true`.
 
+Set `SOLR_QUERYINSIGHTS_SNAPSHOT_ENABLED=true` to keep the rankings across a restart. They are written
+to `query-insights-snapshot.json` in the Solr home on a clean shutdown. A crash writes nothing.
+The file holds request parameters and user names. Solr discards it at start if it is too old, if the window length
+changed, or if `params.hidden`, `params.max.length` or `collections.excluded` differ from the values it was written with.
+
 See the Solr Reference Guide page `query-insights.adoc` (Deployment Guide, Monitoring Solr) for settings, the API and its limits.
