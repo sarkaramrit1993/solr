@@ -305,6 +305,15 @@ public class SolrBenchState {
   }
 
   /**
+   * Gets the Jetty runners of the mini cluster.
+   *
+   * @return the runners
+   */
+  public List<JettySolrRunner> getJettySolrRunners() {
+    return cluster.getJettySolrRunners();
+  }
+
+  /**
    * Gets random.
    *
    * @return the random
