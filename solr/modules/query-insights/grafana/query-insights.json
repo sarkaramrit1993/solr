@@ -1,0 +1,186 @@
+{
+  "__inputs": [
+    {"name": "DS_INFINITY", "label": "Solr (Infinity)", "type": "datasource", "pluginId": "yesoreyeram-infinity-datasource"},
+    {"name": "DS_LOKI", "label": "Loki", "type": "datasource", "pluginId": "loki"},
+    {"name": "DS_PROMETHEUS", "label": "Prometheus", "type": "datasource", "pluginId": "prometheus"}
+  ],
+  "title": "Solr Query Insights",
+  "uid": "solr-query-insights",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "tags": ["solr", "query-insights"],
+  "templating": {
+    "list": [
+      {
+        "name": "type",
+        "label": "Ranking",
+        "type": "custom",
+        "query": "latency,cpu",
+        "current": {"text": "latency", "value": "latency"},
+        "options": [
+          {"text": "latency", "value": "latency", "selected": true},
+          {"text": "cpu", "value": "cpu", "selected": false}
+        ]
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Live: top queries across all nodes",
+      "collapsed": false,
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Top queries (${type})",
+      "description": "Reads GET /api/node/query-insights/top-queries?nodes=all. The Infinity datasource needs a user with the config-read permission.",
+      "datasource": {"type": "yesoreyeram-infinity-datasource", "uid": "${DS_INFINITY}"},
+      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 1},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "yesoreyeram-infinity-datasource", "uid": "${DS_INFINITY}"},
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "url": "/api/node/query-insights/top-queries",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {"key": "nodes", "value": "all"},
+              {"key": "type", "value": "${type}"}
+            ]
+          },
+          "root_selector": "topQueries",
+          "columns": [
+            {"selector": "timestamp", "text": "time", "type": "timestamp_epoch"},
+            {"selector": "node", "text": "node", "type": "string"},
+            {"selector": "collection", "text": "collection", "type": "string"},
+            {"selector": "handler", "text": "handler", "type": "string"},
+            {"selector": "latencyMs", "text": "latencyMs", "type": "number"},
+            {"selector": "cpuTimeMs", "text": "cpuTimeMs", "type": "number"},
+            {"selector": "hits", "text": "hits", "type": "number"},
+            {"selector": "shards", "text": "shards", "type": "number"},
+            {"selector": "user", "text": "user", "type": "string"},
+            {"selector": "traceId", "text": "traceId", "type": "string"},
+            {"selector": "error", "text": "error", "type": "string"},
+            {"selector": "params", "text": "params", "type": "string"}
+          ]
+        }
+      ],
+      "options": {"showHeader": true, "sortBy": [{"displayName": "latencyMs", "desc": true}]}
+    },
+    {
+      "id": 3,
+      "type": "row",
+      "title": "History: exported windows",
+      "collapsed": false,
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 13}
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Exported top queries (${type})",
+      "description": "One line per entry of each closed window. Needs SOLR_QUERYINSIGHTS_EXPORT_LOG_ENABLED=true.",
+      "datasource": {"type": "loki", "uid": "${DS_LOKI}"},
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 14},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "loki", "uid": "${DS_LOKI}"},
+          "queryType": "range",
+          "expr": "{logger=\"org.apache.solr.queryinsights.export\"} | json | type=\"${type}\""
+        }
+      ],
+      "transformations": [
+        {"id": "labelsToFields", "options": {"mode": "columns"}},
+        {
+          "id": "organize",
+          "options": {
+            "includeByName": {
+              "Time": true, "node": true, "collection": true, "handler": true,
+              "latencyMs": true, "cpuTimeMs": true, "hits": true, "user": true,
+              "traceId": true, "error": true, "params": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Slowest exported query per window",
+      "datasource": {"type": "loki", "uid": "${DS_LOKI}"},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 24},
+      "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "loki", "uid": "${DS_LOKI}"},
+          "queryType": "range",
+          "expr": "max by (collection) (max_over_time({logger=\"org.apache.solr.queryinsights.export\"} | json | type=\"latency\" | unwrap latencyMs [5m]))",
+          "legendFormat": "{{collection}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "Health",
+      "collapsed": false,
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 32}
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Searches recorded per second",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 33},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+          "expr": "sum by (type) (rate(solr_queryinsights_recorded_total[5m]))",
+          "legendFormat": "{{type}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Largest value in the current window",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 33},
+      "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+          "expr": "max by (type) (solr_queryinsights_window_max)",
+          "legendFormat": "{{type}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Searches lost before reaching listeners",
+      "description": "Non-zero means the search request listener queue overflowed. Raise solr.search.listener.queue.size.",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 33},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+          "expr": "sum(increase(solr_search_listener_lost_total[5m]))",
+          "legendFormat": "lost"
+        }
+      ]
+    }
+  ]
+}
