@@ -16,9 +16,11 @@
  */
 package org.apache.solr.queryinsights;
 
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.apache.solr.SolrTestCase;
+import org.apache.solr.common.util.EnvUtils;
 import org.junit.Test;
 
 public class QueryInsightsSettingsTest extends SolrTestCase {
@@ -60,6 +62,42 @@ public class QueryInsightsSettingsTest extends SolrTestCase {
   }
 
   @Test
+  public void testClusterPropertyBeatsSystemProperty() {
+    System.setProperty("solr.queryinsights.latency.size", "7");
+    QueryInsightsSettings settings = QueryInsightsSettings.resolve(Map.of("latency.size", "2"));
+    assertEquals(2, settings.metrics().get("latency").size());
+    assertEquals(7, QueryInsightsSettings.resolve(Map.of()).metrics().get("latency").size());
+  }
+
+  @Test
+  public void testClusterPropertyListsAndBooleans() {
+    QueryInsightsSettings settings =
+        QueryInsightsSettings.resolve(
+            Map.of("params.hidden", "fq, secret", "cpu.enabled", "false", "latency.window", "1h"));
+    assertEquals(Set.of("fq", "secret"), settings.hiddenParams());
+    assertFalse(settings.metrics().get("cpu").enabled());
+    assertEquals(TimeUnit.HOURS.toMillis(1), settings.metrics().get("latency").windowMs());
+    expectThrows(
+        IllegalArgumentException.class,
+        () -> QueryInsightsSettings.resolve(Map.of("cpu.enabled", "maybe")));
+    expectThrows(
+        IllegalArgumentException.class,
+        () -> QueryInsightsSettings.resolve(Map.of("latency.window", "7m")));
+  }
+
+  @Test
+  public void testEnvVarMapsToSystemProperty() {
+    assertEquals(
+        "solr.queryinsights.latency.size", EnvNames.sysprop("SOLR_QUERYINSIGHTS_LATENCY_SIZE"));
+  }
+
+  private static class EnvNames extends EnvUtils {
+    static String sysprop(String envName) {
+      return envNameToSyspropName(envName);
+    }
+  }
+
+  @Test
   public void testWindowSizes() {
     for (String valid : new String[] {"1m", "5m", "10m", "30m", "1h", "7h", "24h"}) {
       QueryInsightsSettings.parseWindowSize(valid);
@@ -78,6 +116,18 @@ public class QueryInsightsSettingsTest extends SolrTestCase {
   @Test
   public void testSizeTooLarge() {
     assertInvalid("solr.queryinsights.cpu.size", "101");
+  }
+
+  @Test
+  public void testInvalidOverrideNamesClusterProperty() {
+    for (String[] bad :
+        new String[][] {{"latency.size", "0"}, {"latency.window", "2m"}, {"cpu.enabled", "x"}}) {
+      IllegalArgumentException e =
+          expectThrows(
+              IllegalArgumentException.class,
+              () -> QueryInsightsSettings.resolve(Map.of(bad[0], bad[1])));
+      assertTrue(e.getMessage(), e.getMessage().startsWith("ext.queryInsights." + bad[0]));
+    }
   }
 
   @Test

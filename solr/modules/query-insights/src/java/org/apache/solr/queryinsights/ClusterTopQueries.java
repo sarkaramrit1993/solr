@@ -32,11 +32,14 @@ import org.apache.solr.handler.admin.proxy.V2SolrRequestBasedProxy;
 record ClusterTopQueries(
     List<TopQueryRecord> records, List<String> failedNodes, boolean selfTargeted) {
 
-  static ClusterTopQueries collect(CoreContainer coreContainer, String type, String nodes) {
+  static ClusterTopQueries collect(
+      CoreContainer coreContainer, String type, String nodes, String collection, String traceId) {
     String self = coreContainer.getZkController().getNodeName();
     var request = new QueryInsightsApi.GetTopQueries();
     request.setType(type);
     request.setNodes(nodes);
+    request.setCollection(collection);
+    request.setTraceId(traceId);
     List<TopQueryRecord> records = new ArrayList<>();
     boolean[] selfTargeted = new boolean[1];
     var proxy =

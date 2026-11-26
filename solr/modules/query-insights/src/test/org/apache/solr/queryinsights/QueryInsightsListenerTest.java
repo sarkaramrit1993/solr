@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.logging.log4j.core.LogEvent;
 import org.apache.solr.SolrTestCase;
 import org.apache.solr.client.api.model.TopQueryRecord;
@@ -56,7 +57,7 @@ public class QueryInsightsListenerTest extends SolrTestCase {
 
   private QueryInsightsListener listener(Map<String, TopQueriesRecorder> recorders) {
     return new QueryInsightsListener(
-        QueryInsightsSettings.fromSystemProperties(),
+        state(recorders),
         (info, req, rb, now) -> {
           built.incrementAndGet();
           TopQueryRecord record = new TopQueryRecord();
@@ -65,8 +66,13 @@ public class QueryInsightsListenerTest extends SolrTestCase {
           record.cpuTimeMs = info.cpuTimeMs();
           return record;
         },
-        recorders,
         clock::get);
+  }
+
+  private static AtomicReference<QueryInsightsState> state(
+      Map<String, TopQueriesRecorder> recorders) {
+    return new AtomicReference<>(
+        new QueryInsightsState(QueryInsightsSettings.fromSystemProperties(), recorders));
   }
 
   private TopQueriesRecorder recorder(int size) {
@@ -117,6 +123,32 @@ public class QueryInsightsListenerTest extends SolrTestCase {
   }
 
   @Test
+  public void testRecordCapturedBeforeASwapIsNotDeliveredToTheNewRecorders() {
+    AtomicReference<QueryInsightsState> state =
+        state(Map.of(QueryInsightsSettings.LATENCY, recorder(2)));
+    QueryInsightsListener listener =
+        new QueryInsightsListener(
+            state,
+            (info, req, rb, now) -> {
+              TopQueryRecord record = new TopQueryRecord();
+              record.timestamp = now;
+              record.latencyMs = info.qTimeMs();
+              return record;
+            },
+            clock::get);
+    SearchRequestInfo info = info(50, null);
+    Object captured = listener.capture(info, null, null, null);
+    assertNotNull(captured);
+    TopQueriesRecorder replacement = recorder(2);
+    state.set(
+        new QueryInsightsState(
+            QueryInsightsSettings.resolve(Map.of("params.hidden", "q")),
+            Map.of(QueryInsightsSettings.LATENCY, replacement)));
+    listener.onRequestEnd(info, captured);
+    assertEquals(List.of(), replacement.topQueries(T0));
+  }
+
+  @Test
   public void testSharedRecord() {
     TopQueriesRecorder latency = recorder(1);
     TopQueriesRecorder cpu = recorder(1);
@@ -145,14 +177,13 @@ public class QueryInsightsListenerTest extends SolrTestCase {
   private void assertFailureIsSwallowed(Throwable failure) {
     QueryInsightsListener listener =
         new QueryInsightsListener(
-            QueryInsightsSettings.fromSystemProperties(),
+            state(Map.of(QueryInsightsSettings.LATENCY, recorder(1))),
             (info, req, rb, now) -> {
               if (failure instanceof Error error) {
                 throw error;
               }
               throw (RuntimeException) failure;
             },
-            Map.of(QueryInsightsSettings.LATENCY, recorder(1)),
             clock::get);
     try (LogListener warnings = LogListener.warn(QueryInsightsListener.class)) {
       assertNull(listener.capture(info(1, null), null, null, null));

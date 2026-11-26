@@ -49,16 +49,15 @@ public class GetTopQueries extends JerseyResource implements QueryInsightsApi {
 
   @Override
   @PermissionName(CONFIG_READ_PERM)
-  public TopQueriesResponse getTopQueries(String type, String nodes) {
+  public TopQueriesResponse getTopQueries(
+      String type, String nodes, String collection, String traceId) {
     String requested = type == null ? QueryInsightsSettings.LATENCY : type;
-    TopQueriesRecorder recorder = recorders.byType().get(requested);
+    Map<String, TopQueriesRecorder> byType = recorders.byType();
+    TopQueriesRecorder recorder = byType.get(requested);
     if (recorder == null) {
       throw new SolrException(
           SolrException.ErrorCode.BAD_REQUEST,
-          "Unknown or disabled type '"
-              + requested
-              + "'; enabled types: "
-              + recorders.byType().keySet());
+          "Unknown or disabled type '" + requested + "'; enabled types: " + byType.keySet());
     }
     boolean clusterView = nodes != null && !nodes.isEmpty();
     if (clusterView && !coreContainer.isZooKeeperAware()) {
@@ -68,17 +67,26 @@ public class GetTopQueries extends JerseyResource implements QueryInsightsApi {
     response.type = requested;
     List<TopQueryRecord> records = new ArrayList<>();
     if (clusterView) {
-      ClusterTopQueries remote = ClusterTopQueries.collect(coreContainer, requested, nodes);
+      ClusterTopQueries remote =
+          ClusterTopQueries.collect(coreContainer, requested, nodes, collection, traceId);
       records.addAll(remote.records());
       response.failedNodes = remote.failedNodes();
       if (remote.selfTargeted()) {
-        records.addAll(recorder.topQueries(TopQueriesRecorder.nowMs()));
+        records.addAll(local(recorder, collection, traceId));
       }
     } else {
-      records.addAll(recorder.topQueries(TopQueriesRecorder.nowMs()));
+      records.addAll(local(recorder, collection, traceId));
     }
     response.topQueries = merge(records, requested, recorder.size(), recorder.windowMs());
     return response;
+  }
+
+  private static List<TopQueryRecord> local(
+      TopQueriesRecorder recorder, String collection, String traceId) {
+    return recorder.topQueries(TopQueriesRecorder.nowMs()).stream()
+        .filter(r -> collection == null || collection.equals(r.collection))
+        .filter(r -> traceId == null || traceId.equals(r.traceId))
+        .toList();
   }
 
   static List<TopQueryRecord> merge(
