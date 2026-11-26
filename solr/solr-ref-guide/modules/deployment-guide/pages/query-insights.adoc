@@ -26,7 +26,7 @@ NOTE: Query Insights is experimental. Its settings and its API may change in fut
 * Which searches on this node were slowest over the last few minutes?
 * Which searches used the most CPU time?
 * Which collection, handler, user or trace id do those searches belong to?
-* Across the cluster, which node served them?
+* Across the cluster, which node served them? Only the node that coordinates a search records it. Shard sub-requests and nested requests are not recorded.
 
 == Enabling Query Insights
 
@@ -68,13 +68,48 @@ A cluster property wins over the system property.
 |`solr.queryinsights.params.hidden` |empty |Yes |Comma-separated parameter names whose values are replaced with `--REDACTED--`.
 |`solr.queryinsights.collections.excluded` |empty |Yes |Comma-separated collection names that are not recorded. Aliases are not resolved.
 |`solr.queryinsights.snapshot.enabled` |`false` |No |Write the rankings to `query-insights-snapshot.json` in the Solr home on a clean shutdown and load them at start. Read from the system property at start only; a cluster property does not apply.
+|`solr.queryinsights.export.log.enabled` |`false` |Yes |Write each entry of a closed window as one JSON line to the export log. See <<Export Log and Metrics>>.
 |===
 
-An invalid cluster property is ignored, the previous value stays in effect, and Solr logs one warning.
+An invalid cluster property makes Solr ignore all `ext.queryInsights.*` properties of that update, including valid ones. The previous settings stay in effect, and Solr logs one warning.
+
+An invalid system property is different at startup: the module fails to start, Solr logs an error, and Query Insights is disabled on that node.
+An invalid cluster property found at startup only logs a warning, and the node uses the system properties for every setting.
 
 A cluster property named `ext.queryInsights.<name>` where `<name>` matches none of the settings above is ignored, and Solr logs one warning that names it.
+The `enabled` setting is not a runtime switch: `ext.queryInsights.enabled` has no effect.
 
-On POSIX systems, the snapshot file is readable by the owner only. A node loads it at start when it was written in the current or the previous window and the window length is unchanged. Otherwise Solr deletes it and logs one message. A crash writes no snapshot, so a node that dies keeps nothing.
+The snapshot file holds both windows of each ranking, with the request parameters and user name of every entry, plus the values of `params.hidden`, `params.max.length` and `collections.excluded` in effect when it was written.
+On POSIX systems, the file is readable by the owner only.
+A node loads it at start when it was written in the current or the previous window and the window length is unchanged.
+Solr deletes it and logs one message when it is too old, when the window length changed, or when the three redaction settings differ from the current ones, so entries are never served under other redaction rules.
+A snapshot that cannot be read is deleted with one warning.
+A crash writes no snapshot, so a node that dies keeps nothing.
+
+== Export Log and Metrics
+
+With `export.log.enabled` set to `true`, each entry of a closed window is written as one JSON line, with its ranking `type` and `windowStart`, to the logger `org.apache.solr.queryinsights.export`.
+A window closes on the next search or API request after it ends.
+The open windows are also written when the node shuts down cleanly.
+When a settings change empties a ranking, as with `size` or a window, its open window is written first.
+A change to `params.hidden`, `params.max.length` or `collections.excluded` writes nothing, because it drops those entries.
+The file is created when the first line is written.
+The lines contain the same request parameters and user name as the API, so treat the file as sensitive.
+
+The default `log4j2.xml` sends this logger to its own file, `solr_query_insights.log` in the Solr logs directory, and not to `solr.log`.
+That file rolls over at 32 MB and at startup, and keeps 10 files.
+If you use your own `log4j2.xml`, add a matching appender, or the lines go to wherever the logger is routed.
+
+While the module is enabled, whatever the value of `export.log.enabled`, it registers these metrics, which Prometheus shows with these names.
+The first two have a `type` attribute, `latency` or `cpu`.
+
+[%header,cols="2,3"]
+|===
+|Metric |Meaning
+|`solr_queryinsights_recorded_total` |Searches that entered a ranking.
+|`solr_queryinsights_window_max` |Largest value in the current window, in milliseconds.
+|`solr_search_listener_lost_total` |Searches not delivered to listeners, because the queue was full or the node was shutting down.
+|===
 
 == The API
 
@@ -122,22 +157,35 @@ curl "http://localhost:8983/api/node/query-insights/top-queries?type=latency&nod
 ----
 
 Entries are ordered from highest to lowest value of the requested `type`.
-The `error` field is set for searches that failed.
+The `error` field is set for searches that failed, and holds at most 256 characters.
+A `type` that is unknown or turned off returns a 400 error.
+Parameter names in `params.hidden` must match exactly, including case.
 
 == Permissions and Redaction
 
 The API needs the `config-read` permission.
 With authorization enabled, grant it only to users who may see the request parameters of all searches.
 
-Query Insights stores request parameters and the user name of each recorded search, so treat the API output as sensitive.
+Query Insights stores request parameters and the user name of each recorded search, so treat the API output, the snapshot file and the export log as sensitive.
 Use `solr.queryinsights.params.hidden` to redact parameters that carry secrets or personal data.
+A request with a JSON Query DSL body is recorded with the body as a `json` parameter.
+When `params.hidden` names anything, each key of a `json` body or `json.*` parameter, such as `json.facet`, with a hidden name, at any depth, has its whole value replaced with `--REDACTED--`.
+A `json` body that cannot be parsed is replaced whole. A `json.*` value that is not a JSON object or list, such as `json.query=title:foo`, is recorded as sent.
 When any parameter is hidden, or when `params.max.length` is `0`, the failure message of a failed search is replaced by its exception type, because the message can contain parameter values.
 
 == Limits
 
-* Records are kept in memory only. They are lost when the node restarts.
+* Records are kept in memory. They survive a restart only with `snapshot.enabled`, and a crash loses them.
+* Memory use is set by the number of entries and the length of their parameters.
+  Each ranking keeps `size` entries in each of two windows, so with the default `size` of `10` and both rankings on, a node holds up to 40 entries.
+  At the default `params.max.length` of `8192` that is about 0.3 MB of query text, and about 3 MB at the largest `size` of `100`.
+  At the largest `params.max.length` of `1048576` it is about 40 MB at the default `size` and about 400 MB at a `size` of `100`.
+* Windows start at fixed times. A window of under 1 hour starts on the hour, so `10m` gives windows at :00, :10, :20 and so on. A window of 1 hour or more starts at midnight UTC, and the last window of a day is cut short, so `7h` gives windows at 00:00, 07:00, 14:00 and 21:00, and the last one lasts 3 hours.
+* In the cluster view, each window of the merged result keeps only the top `size` entries, using the `size` and `window` of the node that received the request.
 * Each ranking holds two windows, the current one and the previous one.
   Older searches are dropped.
 * The `collection` and `traceId` filters only see the retained entries. A search that did not rank in the top entries of its window cannot be found with a filter.
-* Searches reach Query Insights through a bounded queue, so that recording never slows a request. When the queue is full, the search is not recorded and the `solr.search.listener.lost` metric increases. If the metric keeps growing, raise `solr.search.listener.queue.size` (default `1000`).
+* The record of a search, with its parameters, redaction and features, is built on the request thread. Ranking and export run on a background thread, fed through a bounded queue. When the queue is full, the search is not recorded and the `solr.search.listener.lost` metric increases. If the metric keeps growing, raise `solr.search.listener.queue.size` (default `1000`). Solr logs a queue-full warning at most once a minute. A value that is not a number is ignored and `1000` is used. Values below `1` or above `100000` are moved to the nearest limit, and Solr logs a warning.
+* A failure in a search listener, including Query Insights, never affects the search itself.
+  Solr logs one warning that names only the exception class, because the message can contain request parameters.
 * Internal searches such as ping and warming requests are not recorded.

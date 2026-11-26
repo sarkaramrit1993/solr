@@ -21,6 +21,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.PriorityQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.ToLongFunction;
 import org.apache.solr.client.api.model.TopQueryRecord;
@@ -41,7 +43,11 @@ public final class TopQueriesRecorder {
       long windowMs,
       long currentStart,
       List<TopQueryRecord> current,
-      List<TopQueryRecord> previous) {}
+      List<TopQueryRecord> previous,
+      boolean currentExported) {}
+
+  /** A window that has ended, its records largest first. */
+  record Window(long start, List<TopQueryRecord> records) {}
 
   private record Entry(long value, long seq, TopQueryRecord record) {}
 
@@ -52,22 +58,41 @@ public final class TopQueriesRecorder {
   private final int topNSize;
   private final long windowMs;
   private final LongSupplier clock;
+  private final Consumer<Window> onClosed;
+  private final LongAdder recorded;
 
   private final PriorityQueue<Entry> current = new PriorityQueue<>(SMALLEST_FIRST);
   private List<Entry> previous = List.of();
   private long seq;
+  private long exportedUpTo;
   private volatile long windowStart = Long.MIN_VALUE;
   private volatile long windowEnd = Long.MIN_VALUE;
   private volatile long threshold = Long.MIN_VALUE;
+  private volatile long windowMax;
 
   TopQueriesRecorder(int topNSize, long windowMs) {
     this(topNSize, windowMs, TopQueriesRecorder::nowMs);
   }
 
   TopQueriesRecorder(int topNSize, long windowMs, LongSupplier clock) {
+    this(topNSize, windowMs, clock, window -> {}, new LongAdder());
+  }
+
+  /**
+   * @param onClosed receives each window once, from the thread that rotated it, outside the lock
+   * @param recorded counts the records that entered the ranking
+   */
+  TopQueriesRecorder(
+      int topNSize,
+      long windowMs,
+      LongSupplier clock,
+      Consumer<Window> onClosed,
+      LongAdder recorded) {
     this.topNSize = topNSize;
     this.windowMs = windowMs;
     this.clock = clock;
+    this.onClosed = onClosed;
+    this.recorded = recorded;
   }
 
   int size() {
@@ -92,50 +117,91 @@ public final class TopQueriesRecorder {
   void record(long value, long windowStartMs, TopQueryRecord record) {
     long now = clock.getAsLong();
     if (outsideWindow(now)) {
-      rotate(now);
+      export(rotate(now));
     }
     if (windowStartMs != windowStart || value <= threshold) {
       return;
     }
+    Window closed;
     synchronized (this) {
-      if (outsideWindow(now)) {
-        rotate(now);
+      closed = outsideWindow(now) ? rotate(now) : null;
+      if (windowStartMs == windowStart
+          && (current.size() < topNSize || value > current.peek().value())) {
+        add(new Entry(value, seq++, record));
+        recorded.increment();
       }
-      if (windowStartMs != windowStart) {
-        return;
-      }
-      if (current.size() >= topNSize && value <= current.peek().value()) {
-        return;
-      }
-      add(new Entry(value, seq++, record));
     }
+    export(closed);
   }
 
-  synchronized List<TopQueryRecord> topQueries(long nowMs) {
-    if (outsideWindow(nowMs)) {
-      rotate(nowMs);
+  List<TopQueryRecord> topQueries(long nowMs) {
+    Window closed = null;
+    List<Entry> entries;
+    synchronized (this) {
+      if (outsideWindow(nowMs)) {
+        closed = rotate(nowMs);
+      }
+      entries = new ArrayList<>(previous);
+      entries.addAll(current);
     }
-    List<Entry> entries = new ArrayList<>(previous);
-    entries.addAll(current);
+    export(closed);
     entries.sort(LARGEST_FIRST);
     return entries.stream().map(Entry::record).toList();
+  }
+
+  /**
+   * Exports the entries of the current window that were not exported yet, so a node that shuts down
+   * does not lose its last window.
+   */
+  void exportCurrent() {
+    Window unexported;
+    synchronized (this) {
+      unexported = window(windowStart);
+      exportedUpTo = seq;
+    }
+    export(unexported);
+  }
+
+  /** The largest value in the current window, or 0 when the window has ended. */
+  long windowMax(long nowMs) {
+    return outsideWindow(nowMs) ? 0 : windowMax;
+  }
+
+  private void export(Window closed) {
+    if (closed != null) {
+      onClosed.accept(closed);
+    }
   }
 
   private boolean outsideWindow(long nowMs) {
     return nowMs >= windowEnd;
   }
 
-  private synchronized void rotate(long nowMs) {
+  /** Moves to the window containing {@code nowMs}, returning the one it closed, if it held any. */
+  private synchronized Window rotate(long nowMs) {
     if (!outsideWindow(nowMs)) {
-      return;
+      return null;
     }
+    Window closed = window(windowStart);
     long start = windowStart(nowMs, windowMs);
     previous = start == windowEnd ? List.copyOf(current) : List.of();
     current.clear();
     // written before windowEnd so unlocked readers never see the old threshold or window start
     threshold = Long.MIN_VALUE;
+    windowMax = 0;
     windowStart = start;
     windowEnd = endOf(start);
+    return closed;
+  }
+
+  private synchronized Window window(long start) {
+    List<TopQueryRecord> records =
+        current.stream()
+            .filter(entry -> entry.seq() >= exportedUpTo)
+            .sorted(LARGEST_FIRST)
+            .map(Entry::record)
+            .toList();
+    return records.isEmpty() ? null : new Window(start, records);
   }
 
   private long endOf(long start) {
@@ -152,7 +218,8 @@ public final class TopQueriesRecorder {
         windowMs,
         windowStart,
         current.stream().sorted(LARGEST_FIRST).map(Entry::record).toList(),
-        previous.stream().map(Entry::record).toList());
+        previous.stream().map(Entry::record).toList(),
+        !current.isEmpty() && current.stream().allMatch(entry -> entry.seq() < exportedUpTo));
   }
 
   /**
@@ -173,6 +240,9 @@ public final class TopQueriesRecorder {
     if (start == snapshot.currentStart()) {
       previous = restoredPrevious;
       restoredCurrent.forEach(this::add);
+      if (snapshot.currentExported()) {
+        exportedUpTo = seq;
+      }
     } else if (start == endOf(snapshot.currentStart())) {
       previous = restoredCurrent;
     } else {
@@ -193,6 +263,7 @@ public final class TopQueriesRecorder {
 
   private void add(Entry entry) {
     current.add(entry);
+    windowMax = Math.max(windowMax, entry.value());
     if (current.size() > topNSize) {
       current.poll();
     }

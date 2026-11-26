@@ -23,11 +23,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongSupplier;
 import java.util.stream.Stream;
 import org.apache.logging.log4j.core.LogEvent;
@@ -90,6 +92,68 @@ public class TopQueriesSnapshotTest extends SolrTestCase {
     restore(file, Map.of(QueryInsightsSettings.LATENCY, fresh), () -> now);
     clock.set(now);
     return fresh.topQueries(now).stream().map(r -> r.params).toList();
+  }
+
+  private TopQueriesRecorder exportingRecorder(List<TopQueriesRecorder.Window> exported) {
+    return new TopQueriesRecorder(3, WINDOW, clock::get, exported::add, new LongAdder());
+  }
+
+  private static void record(TopQueriesRecorder recorder, long value, long now) {
+    TopQueryRecord record = new TopQueryRecord();
+    record.latencyMs = value;
+    record.params = "q" + value;
+    recorder.record(value, TopQueriesRecorder.windowStart(now, WINDOW), record);
+  }
+
+  @Test
+  public void testExportedWindowIsNotExportedAgainAfterRestore() {
+    List<TopQueriesRecorder.Window> exported = new ArrayList<>();
+    Path file = createTempDir().resolve(TopQueriesSnapshot.FILE_NAME);
+    TopQueriesRecorder old = exportingRecorder(exported);
+    clock.set(T0);
+    record(old, 5, T0);
+    record(old, 9, T0);
+    old.exportCurrent();
+    assertEquals(1, exported.size());
+    write(file, Map.of(QueryInsightsSettings.LATENCY, old));
+
+    exported.clear();
+    TopQueriesRecorder fresh = exportingRecorder(exported);
+    restore(file, Map.of(QueryInsightsSettings.LATENCY, fresh), () -> T0);
+    assertEquals(List.of("q9", "q5"), fresh.topQueries(T0).stream().map(r -> r.params).toList());
+    fresh.topQueries(T0 + WINDOW);
+    assertTrue(exported.isEmpty());
+  }
+
+  @Test
+  public void testEntriesRecordedAfterRestoreAreStillExported() {
+    List<TopQueriesRecorder.Window> exported = new ArrayList<>();
+    Path file = createTempDir().resolve(TopQueriesSnapshot.FILE_NAME);
+    TopQueriesRecorder old = exportingRecorder(exported);
+    clock.set(T0);
+    record(old, 5, T0);
+    old.exportCurrent();
+    write(file, Map.of(QueryInsightsSettings.LATENCY, old));
+
+    exported.clear();
+    TopQueriesRecorder fresh = exportingRecorder(exported);
+    restore(file, Map.of(QueryInsightsSettings.LATENCY, fresh), () -> T0);
+    record(fresh, 7, T0);
+    fresh.topQueries(T0 + WINDOW);
+    assertEquals(1, exported.size());
+    assertEquals(List.of("q7"), exported.get(0).records().stream().map(r -> r.params).toList());
+  }
+
+  @Test
+  public void testUnexportedWindowIsExportedAfterRestore() {
+    List<TopQueriesRecorder.Window> exported = new ArrayList<>();
+    Path file = createTempDir().resolve(TopQueriesSnapshot.FILE_NAME);
+    write(file, Map.of(QueryInsightsSettings.LATENCY, recorderWith(T0, 5)));
+
+    TopQueriesRecorder fresh = exportingRecorder(exported);
+    restore(file, Map.of(QueryInsightsSettings.LATENCY, fresh), () -> T0);
+    fresh.topQueries(T0 + WINDOW);
+    assertEquals(1, exported.size());
   }
 
   @Test

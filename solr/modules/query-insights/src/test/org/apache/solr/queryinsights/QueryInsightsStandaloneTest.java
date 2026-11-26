@@ -18,7 +18,9 @@ package org.apache.solr.queryinsights;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.apache.solr.SolrTestCase;
 import org.apache.solr.client.api.model.TopQueriesResponse;
 import org.apache.solr.client.api.model.TopQueryRecord;
@@ -31,8 +33,10 @@ import org.apache.solr.client.solrj.request.SolrQuery;
 import org.apache.solr.common.params.ModifiableSolrParams;
 import org.apache.solr.common.util.TimeSource;
 import org.apache.solr.core.CoreContainer;
+import org.apache.solr.metrics.SolrMetricManager;
 import org.apache.solr.util.ExternalPaths;
 import org.apache.solr.util.SolrJettyTestRule;
+import org.apache.solr.util.SolrMetricTestUtils;
 import org.apache.solr.util.TimeOut;
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
@@ -129,5 +133,19 @@ public class QueryInsightsStandaloneTest extends SolrTestCase {
   @Test
   public void testNodeNullStandalone() throws Exception {
     assertNull(topQueries("latency").topQueries.get(0).node);
+  }
+
+  @Test
+  public void testRegistersNodeMetrics() {
+    Set<String> names =
+        SolrMetricTestUtils.getPrometheusMetricReader(
+                solrTestRule.getJetty().getCoreContainer(), SolrMetricManager.NODE_REGISTRY)
+            .collect()
+            .stream()
+            .map(snapshot -> snapshot.getMetadata().getPrometheusName())
+            .collect(Collectors.toSet());
+    assertTrue(names.toString(), names.contains("solr_queryinsights_recorded"));
+    assertTrue(names.toString(), names.contains("solr_queryinsights_window_max"));
+    assertTrue(names.toString(), names.contains("solr_search_listener_lost"));
   }
 }

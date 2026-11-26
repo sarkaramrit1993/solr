@@ -175,7 +175,8 @@ final class TopQueriesSnapshot {
               number(type.get("windowMs")),
               number(type.get("currentStart")),
               records(type.get("current")),
-              records(type.get("previous"))));
+              records(type.get("previous")),
+              Boolean.TRUE.equals(type.get("currentExported"))));
     }
     return snapshots;
   }
@@ -186,10 +187,11 @@ final class TopQueriesSnapshot {
     map.put("currentStart", snapshot.currentStart());
     map.put("current", snapshot.current().stream().map(TopQueriesSnapshot::toMap).toList());
     map.put("previous", snapshot.previous().stream().map(TopQueriesSnapshot::toMap).toList());
+    map.put("currentExported", snapshot.currentExported());
     return map;
   }
 
-  private static Map<String, Object> toMap(TopQueryRecord record) {
+  static Map<String, Object> toMap(TopQueryRecord record) {
     Map<String, Object> map = new LinkedHashMap<>();
     map.put("timestamp", record.timestamp);
     map.put("latencyMs", record.latencyMs);

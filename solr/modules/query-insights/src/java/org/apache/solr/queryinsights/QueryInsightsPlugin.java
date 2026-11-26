@@ -16,13 +16,17 @@
  */
 package org.apache.solr.queryinsights;
 
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
 import java.lang.invoke.MethodHandles;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.stream.Collectors;
 import org.apache.solr.common.cloud.ClusterPropertiesListener;
 import org.apache.solr.common.util.EnvUtils;
@@ -30,6 +34,8 @@ import org.apache.solr.core.CoreContainer;
 import org.apache.solr.core.QueryInsightsLoader;
 import org.apache.solr.handler.RequestHandlerBase;
 import org.apache.solr.handler.component.SearchRequestListener;
+import org.apache.solr.metrics.SolrMetricManager;
+import org.apache.solr.metrics.SolrMetricsContext;
 import org.apache.solr.util.ThreadCpuTimer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,6 +48,7 @@ import org.slf4j.LoggerFactory;
 public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterPropertiesListener {
   private static final Logger log = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass());
   private static final String CLUSTER_PROP_PREFIX = "ext.queryInsights.";
+  private static final AttributeKey<String> TYPE_ATTR = AttributeKey.stringKey("type");
 
   private CoreContainer cc;
   private boolean snapshotEnabled;
@@ -49,6 +56,9 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterP
   private Map<String, String> lastClusterProps = Map.of();
   private List<SearchRequestListener> listeners = List.of();
   private Map<String, RequestHandlerBase> containerHandlers = Map.of();
+  private final TopQueriesExporter exporter = new TopQueriesExporter();
+  private final Map<String, LongAdder> recorded = new ConcurrentHashMap<>();
+  private SolrMetricsContext metricsContext;
 
   @Override
   public void init(CoreContainer cc) {
@@ -91,9 +101,32 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterP
     if (cc.isZooKeeperAware()) {
       cc.getZkController().getZkStateReader().registerClusterPropertiesListener(this);
     }
+    registerMetrics();
   }
 
-  private static Map<String, TopQueriesRecorder> newRecorders(
+  private void registerMetrics() {
+    metricsContext = new SolrMetricsContext(cc.getMetricManager(), SolrMetricManager.NODE_REGISTRY);
+    metricsContext.observableLongCounter(
+        "solr.queryinsights.recorded",
+        "Searches that entered a top queries ranking, by ranking type",
+        measurement ->
+            recorded.forEach(
+                (type, count) -> measurement.record(count.sum(), Attributes.of(TYPE_ATTR, type))));
+    metricsContext.observableLongGauge(
+        "solr.queryinsights.window.max",
+        "Largest value in the current window, in milliseconds, by ranking type",
+        measurement -> {
+          long now = TopQueriesRecorder.nowMs();
+          state
+              .get()
+              .recorders()
+              .forEach(
+                  (type, recorder) ->
+                      measurement.record(recorder.windowMax(now), Attributes.of(TYPE_ATTR, type)));
+        });
+  }
+
+  private Map<String, TopQueriesRecorder> newRecorders(
       QueryInsightsSettings settings, Map<String, TopQueriesRecorder> existing) {
     Map<String, TopQueriesRecorder> recorders = new LinkedHashMap<>();
     settings
@@ -108,11 +141,22 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterP
                   kept != null
                       && kept.size() == metric.size()
                       && kept.windowMs() == metric.windowMs();
-              recorders.put(
-                  type,
-                  unchanged ? kept : new TopQueriesRecorder(metric.size(), metric.windowMs()));
+              recorders.put(type, unchanged ? kept : newRecorder(type, metric));
             });
     return recorders;
+  }
+
+  private TopQueriesRecorder newRecorder(String type, QueryInsightsSettings.MetricSettings metric) {
+    return new TopQueriesRecorder(
+        metric.size(),
+        metric.windowMs(),
+        TopQueriesRecorder::nowMs,
+        window -> {
+          if (state.get().settings().exportLogEnabled()) {
+            exporter.export(type, window);
+          }
+        },
+        recorded.computeIfAbsent(type, key -> new LongAdder()));
   }
 
   private static Map<String, String> clusterProps(Map<String, Object> properties) {
@@ -143,9 +187,20 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterP
       QueryInsightsState current = state.get();
       // Redaction and exclusion apply when a query is captured, so entries retained under the old
       // rules are dropped rather than served with their old redaction.
-      Map<String, TopQueriesRecorder> kept =
-          redactionChanged(current.settings(), settings) ? Map.of() : current.recorders();
-      state.set(new QueryInsightsState(settings, newRecorders(settings, kept)));
+      boolean redactionChanged = redactionChanged(current.settings(), settings);
+      Map<String, TopQueriesRecorder> kept = redactionChanged ? Map.of() : current.recorders();
+      Map<String, TopQueriesRecorder> recorders = newRecorders(settings, kept);
+      if (!redactionChanged && current.settings().exportLogEnabled()) {
+        current
+            .recorders()
+            .forEach(
+                (type, recorder) -> {
+                  if (recorders.get(type) != recorder) {
+                    recorder.exportCurrent();
+                  }
+                });
+      }
+      state.set(new QueryInsightsState(settings, recorders));
       warnUnknownKeys(previous, clusterProps);
     } catch (IllegalArgumentException e) {
       log.warn("Query Insights ignores the invalid cluster properties", e);
@@ -191,9 +246,15 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterP
       if (cc.isZooKeeperAware()) {
         cc.getZkController().getZkStateReader().removeClusterPropertiesListener(this);
       }
-      listeners.forEach(cc.getSearchRequestListenerManager()::remove);
+      boolean started = false;
+      for (SearchRequestListener listener : listeners) {
+        started |= cc.getSearchRequestListenerManager().remove(listener);
+      }
       QueryInsightsState current = state.get();
-      if (current != null && snapshotEnabled) {
+      if (started && current != null && current.settings().exportLogEnabled()) {
+        current.recorders().values().forEach(TopQueriesRecorder::exportCurrent);
+      }
+      if (started && current != null && snapshotEnabled) {
         try {
           TopQueriesSnapshot.write(
               TopQueriesSnapshot.path(cc), current.recorders(), current.settings());
@@ -201,6 +262,9 @@ public class QueryInsightsPlugin implements QueryInsightsLoader.Plugin, ClusterP
           log.warn(
               "Query Insights could not write its restart snapshot: {}", e.getClass().getName());
         }
+      }
+      if (metricsContext != null) {
+        metricsContext.close();
       }
     }
   }

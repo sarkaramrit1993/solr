@@ -33,7 +33,8 @@ record QueryInsightsSettings(
     int maxParamsLength,
     Set<String> hiddenParams,
     Set<String> excludedCollections,
-    boolean snapshotEnabled) {
+    boolean snapshotEnabled,
+    boolean exportLogEnabled) {
 
   static final String LATENCY = "latency";
   static final String CPU = "cpu";
@@ -79,7 +80,8 @@ record QueryInsightsSettings(
         intInRange("params.max.length", 8192, 0, 1024 * 1024, overrides),
         Set.copyOf(list("params.hidden", overrides)),
         Set.copyOf(list("collections.excluded", overrides)),
-        bool("snapshot.enabled", false, overrides));
+        bool("snapshot.enabled", false, overrides),
+        bool("export.log.enabled", false, overrides));
   }
 
   private static MetricSettings metric(String type, Map<String, String> overrides) {

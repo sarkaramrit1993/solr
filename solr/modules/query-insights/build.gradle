@@ -29,6 +29,7 @@ dependencies {
   implementation libs.slf4j.api
   implementation libs.jakarta.inject.api
   implementation libs.jakarta.ws.rsapi
+  implementation libs.opentelemetry.api
 
   testImplementation project(':solr:test-framework')
   testImplementation project(':solr:solrj-jetty')
@@ -37,4 +38,6 @@ dependencies {
   testImplementation libs.apache.log4j.api
   testImplementation libs.apache.log4j.core
   testImplementation libs.junit.junit
+  testImplementation libs.opentelemetry.sdk.metrics
+  testImplementation libs.prometheus.metrics.model
 }
