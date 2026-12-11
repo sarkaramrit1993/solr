@@ -1,0 +1,8 @@
+title: >
+  Query Insights can keep its rankings across a node restart with solr.queryinsights.snapshot.enabled.
+type: added
+authors:
+  - name: Amrit Sarkar
+links:
+  - name: SOLR-18582
+    url: https://issues.apache.org/jira/browse/SOLR-18582

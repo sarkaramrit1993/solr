@@ -53,6 +53,7 @@ dependencies {
   implementation libs.openjdk.jmh.core
   implementation libs.slf4j.api
   runtimeOnly libs.lmax.disruptor
+  runtimeOnly project(':solr:modules:query-insights')
   annotationProcessor libs.openjdk.jmh.generatorannprocess
 
   testAnnotationProcessor libs.openjdk.jmh.generatorannprocess
