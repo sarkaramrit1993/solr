@@ -138,7 +138,9 @@ public abstract class RemoteRequestProxy {
               SolrException.ErrorCode.BAD_REQUEST,
               "Requested node " + node + " is not part of cluster");
         }
-        log.debug("Node {} left the cluster before dispatch, skipping", node);
+        if (log.isDebugEnabled()) {
+          log.debug("Node {} left the cluster before dispatch, skipping", node);
+        }
         failedNodes.add(node);
         continue;
       }

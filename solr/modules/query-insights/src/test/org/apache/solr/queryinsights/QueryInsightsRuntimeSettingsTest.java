@@ -20,13 +20,16 @@ import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import org.apache.solr.client.api.model.TopQueriesResponse;
+import org.apache.solr.client.api.model.TopQueryRecord;
 import org.apache.solr.client.solrj.request.CollectionAdminRequest;
 import org.apache.solr.client.solrj.request.QueryInsightsApi;
 import org.apache.solr.client.solrj.request.QueryRequest;
 import org.apache.solr.cloud.SolrCloudTestCase;
 import org.apache.solr.common.cloud.ClusterProperties;
 import org.apache.solr.common.cloud.ZkStateReader;
+import org.apache.solr.common.params.SolrParams;
 import org.apache.solr.common.util.SuppressForbidden;
 import org.apache.solr.common.util.TimeSource;
 import org.apache.solr.embedded.JettySolrRunner;
@@ -190,60 +193,49 @@ public class QueryInsightsRuntimeSettingsTest extends SolrCloudTestCase {
 
   @Test
   public void testHidingAParamDropsEntriesRetainedWithTheOldRedaction() throws Exception {
-    setProp("latency.size", "5");
-    TimeOut recorded = new TimeOut(30, TimeUnit.SECONDS, TimeSource.NANO_TIME);
-    recorded.waitFor(
-        "entry with the secret is retained",
-        () -> {
-          try {
-            new QueryRequest(params("q", "*:*", "password", "hunter2"))
-                .process(cluster.getJettySolrRunner(0).getSolrClient(), COLLECTION);
-            return top().topQueries.stream()
-                .anyMatch(r -> r.params != null && r.params.contains("hunter2"));
-          } catch (Exception e) {
-            throw new RuntimeException(e);
-          }
-        });
-    setProp("params.hidden", "password");
-    TimeOut timeOut = new TimeOut(30, TimeUnit.SECONDS, TimeSource.NANO_TIME);
-    timeOut.waitFor(
-        "old entries are gone",
-        () -> {
-          try {
-            return top().topQueries.stream()
-                .noneMatch(r -> r.params != null && r.params.contains("hunter2"));
-          } catch (Exception e) {
-            throw new RuntimeException(e);
-          }
-        });
+    assertSettingDropsRetainedEntries(
+        params("q", "*:*", "password", "hunter2"),
+        r -> r.params != null && r.params.contains("hunter2"),
+        "params.hidden",
+        "password");
   }
 
   @Test
   public void testExcludingACollectionDropsItsRetainedEntries() throws Exception {
+    assertSettingDropsRetainedEntries(
+        params("q", "*:*"),
+        r -> COLLECTION.equals(r.collection),
+        "collections.excluded",
+        COLLECTION);
+  }
+
+  private void assertSettingDropsRetainedEntries(
+      SolrParams query, Predicate<TopQueryRecord> retained, String setting, String value)
+      throws Exception {
     setProp("latency.size", "5");
-    TimeOut recorded = new TimeOut(30, TimeUnit.SECONDS, TimeSource.NANO_TIME);
-    recorded.waitFor(
-        "entry for the collection is retained",
-        () -> {
-          try {
-            new QueryRequest(params("q", "*:*"))
-                .process(cluster.getJettySolrRunner(0).getSolrClient(), COLLECTION);
-            return top().topQueries.stream().anyMatch(r -> COLLECTION.equals(r.collection));
-          } catch (Exception e) {
-            throw new RuntimeException(e);
-          }
-        });
-    setProp("collections.excluded", COLLECTION);
-    TimeOut timeOut = new TimeOut(30, TimeUnit.SECONDS, TimeSource.NANO_TIME);
-    timeOut.waitFor(
-        "old entries are gone",
-        () -> {
-          try {
-            return top().topQueries.stream().noneMatch(r -> COLLECTION.equals(r.collection));
-          } catch (Exception e) {
-            throw new RuntimeException(e);
-          }
-        });
+    new TimeOut(30, TimeUnit.SECONDS, TimeSource.NANO_TIME)
+        .waitFor(
+            "matching entry is retained",
+            () -> {
+              try {
+                new QueryRequest(query)
+                    .process(cluster.getJettySolrRunner(0).getSolrClient(), COLLECTION);
+                return top().topQueries.stream().anyMatch(retained);
+              } catch (Exception e) {
+                throw new RuntimeException(e);
+              }
+            });
+    setProp(setting, value);
+    new TimeOut(30, TimeUnit.SECONDS, TimeSource.NANO_TIME)
+        .waitFor(
+            "old entries are gone",
+            () -> {
+              try {
+                return top().topQueries.stream().noneMatch(retained);
+              } catch (Exception e) {
+                throw new RuntimeException(e);
+              }
+            });
   }
 
   @After
