@@ -31,6 +31,7 @@ import org.apache.solr.client.solrj.request.QueryInsightsApi;
 import org.apache.solr.client.solrj.request.QueryRequest;
 import org.apache.solr.client.solrj.request.SolrQuery;
 import org.apache.solr.common.params.ModifiableSolrParams;
+import org.apache.solr.common.util.EnvUtils;
 import org.apache.solr.common.util.TimeSource;
 import org.apache.solr.core.CoreContainer;
 import org.apache.solr.metrics.SolrMetricManager;
@@ -52,7 +53,8 @@ public class QueryInsightsStandaloneTest extends SolrTestCase {
     System.setProperty("solr.queryinsights.enabled", "true");
     System.setProperty("solr.queryinsights.params.hidden", "secret");
     Path configSet = ExternalPaths.DEFAULT_CONFIGSET;
-    System.setProperty(CoreContainer.ALLOW_PATHS_SYSPROP, configSet.toString());
+    EnvUtils.setProperty(
+        CoreContainer.ALLOW_PATHS_SYSPROP, ExternalPaths.SERVER_HOME.toAbsolutePath().toString());
     solrTestRule.startSolr();
     solrTestRule.newCollection(COLLECTION).withConfigSet(configSet).create();
     new QueryRequest(new SolrQuery("*:*")).process(solrTestRule.getSolrClient(COLLECTION));

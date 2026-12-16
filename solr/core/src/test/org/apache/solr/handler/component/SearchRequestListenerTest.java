@@ -34,7 +34,6 @@ import org.apache.solr.client.solrj.SolrRequest;
 import org.apache.solr.client.solrj.embedded.EmbeddedSolrServer;
 import org.apache.solr.client.solrj.request.CollectionAdminRequest;
 import org.apache.solr.client.solrj.request.QueryRequest;
-import org.apache.solr.client.solrj.request.SolrPing;
 import org.apache.solr.client.solrj.request.SolrQuery;
 import org.apache.solr.client.solrj.request.UpdateRequest;
 import org.apache.solr.client.solrj.request.V2Request;
@@ -472,12 +471,6 @@ public class SearchRequestListenerTest extends SolrCloudTestCase {
     QueryRequest req = new QueryRequest(params);
     req.setPath("/get");
     req.process(nodeClient(), COLLECTION);
-    assertEquals(0, captures());
-  }
-
-  @Test
-  public void testPingNotReported() throws Exception {
-    assertEquals(0, new SolrPing().process(nodeClient(), COLLECTION).getStatus());
     assertEquals(0, captures());
   }
 

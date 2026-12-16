@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import org.apache.solr.SolrTestCase;
 import org.apache.solr.client.solrj.request.QueryRequest;
 import org.apache.solr.client.solrj.request.SolrQuery;
+import org.apache.solr.common.util.EnvUtils;
 import org.apache.solr.core.CoreContainer;
 import org.apache.solr.util.ExternalPaths;
 import org.apache.solr.util.SolrJettyTestRule;
@@ -36,7 +37,8 @@ public class QueryInsightsSnapshotDisabledTest extends SolrTestCase {
   public void testDisabledWritesNoFile() throws Exception {
     System.setProperty("solr.queryinsights.enabled", "true");
     Path configSet = ExternalPaths.DEFAULT_CONFIGSET;
-    System.setProperty(CoreContainer.ALLOW_PATHS_SYSPROP, configSet.toString());
+    EnvUtils.setProperty(
+        CoreContainer.ALLOW_PATHS_SYSPROP, ExternalPaths.SERVER_HOME.toAbsolutePath().toString());
     solrTestRule.startSolr();
     solrTestRule.newCollection(COLLECTION).withConfigSet(configSet).create();
     new QueryRequest(new SolrQuery("*:*")).process(solrTestRule.getSolrClient(COLLECTION));

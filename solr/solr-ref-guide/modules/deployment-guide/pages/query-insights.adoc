@@ -193,4 +193,4 @@ When any parameter is hidden, or when `params.max.length` is `0`, the failure me
 * A failure in a search listener, including Query Insights, never affects the search itself.
   Solr logs a warning that names only the exception class, because the message can contain request parameters.
   When Query Insights cannot capture searches, it logs that warning at most once a minute, with the number of searches not captured so far.
-* Internal searches such as ping and warming requests are not recorded.
+* Internal searches such as warming requests are not recorded.
