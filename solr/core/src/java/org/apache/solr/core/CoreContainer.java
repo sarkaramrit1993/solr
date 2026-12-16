@@ -122,6 +122,7 @@ import org.apache.solr.handler.admin.SecurityConfHandlerZk;
 import org.apache.solr.handler.admin.ZookeeperInfoHandler;
 import org.apache.solr.handler.admin.ZookeeperRead;
 import org.apache.solr.handler.admin.ZookeeperStatusHandler;
+import org.apache.solr.handler.component.SearchRequestListenerManager;
 import org.apache.solr.handler.component.ShardHandlerFactory;
 import org.apache.solr.handler.designer.SchemaDesigner;
 import org.apache.solr.jersey.InjectionFactories;
@@ -214,6 +215,14 @@ public class CoreContainer {
     return appHandlersByConfigSetId;
   }
 
+  private final SearchRequestListenerManager searchRequestListenerManager =
+      new SearchRequestListenerManager();
+
+  /** Where modules register to be notified after each search a client sends to this node. */
+  public SearchRequestListenerManager getSearchRequestListenerManager() {
+    return searchRequestListenerManager;
+  }
+
   /** Minimize exposure to CoreContainer. Mostly only ZK interface is required */
   public final Supplier<SolrZkClient> zkClientSupplier = () -> getZkController().getZkClient();
 
@@ -280,6 +289,8 @@ public class CoreContainer {
   protected volatile Tracer tracer;
 
   protected MetricsHandler metricsHandler;
+
+  private QueryInsightsLoader.Plugin queryInsights;
 
   private volatile Map<String, SolrCache<?, ?>> caches;
 
@@ -762,6 +773,7 @@ public class CoreContainer {
     logging = LogWatcher.newRegisteredLogWatcher(cfg.getLogWatcherConfig(), loader);
 
     solrMetricsContext = new SolrMetricsContext(metricManager, NODE_REGISTRY);
+    searchRequestListenerManager.setMetricsContext(solrMetricsContext);
 
     initGpuMetricsService(); // Initialize GPU metrics service
 
@@ -902,6 +914,7 @@ public class CoreContainer {
     containerHandlers.put(METRICS_PATH, metricsHandler);
     metricsHandler.initializeMetrics(
         solrMetricsContext, Attributes.builder().put(HANDLER_ATTR, METRICS_PATH).build());
+    queryInsights = QueryInsightsLoader.load(this, loader);
 
     containerHandlers.put(AUTHZ_PATH, securityConfHandler);
     securityConfHandler.initializeMetrics(
@@ -1228,6 +1241,7 @@ public class CoreContainer {
       log.info("Shutting down CoreContainer instance={}", System.identityHashCode(this));
     }
 
+    searchRequestListenerManager.close();
     ExecutorUtil.shutdownAndAwaitTermination(coreContainerAsyncTaskExecutor);
     ExecutorUtil.shutdownAndAwaitTermination(indexSearcherExecutor);
     ExecutorUtil.shutdownNowAndAwaitTermination(indexFingerprintExecutor);
@@ -1294,6 +1308,7 @@ public class CoreContainer {
       if (containerPluginsRegistry != null) {
         IOUtils.closeQuietly(containerPluginsRegistry);
       }
+      IOUtils.closeQuietly(queryInsights);
 
     } finally {
       try {
